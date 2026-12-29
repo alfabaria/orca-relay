@@ -6,8 +6,9 @@ their own email and password.
 
 - **Relay:** the official relay from [`stablyai/orca`](https://github.com/stablyai/orca)
   (`cloud/apps/relay`, MIT), built unmodified from a pinned release commit.
-- **Sign-in:** a small service in this repo (`auth/`) that stands in for Orca Cloud's private
-  sign-in. No dependencies, SQLite storage, per-user accounts, revocable sessions.
+- **Sign-in:** a small Bun service in this repo (`auth/`) that stands in for Orca Cloud's private
+  sign-in. No dependencies, SQLite storage, per-user accounts, revocable sessions, compiled ahead of
+  time with `bun compile --trim`.
 - **Edge:** the nginx and certbot that already run on the host.
 
 ## Scope and caveats
@@ -116,7 +117,7 @@ refresh.
 - Two DNS A records to the VPS, for example `auth.example.com` and `relay.example.com`, with no
   CDN or proxy in front.
 - Region: a Hong Kong or Singapore VPS avoids the problems a mainland China VPS has with Docker
-  Hub and GitHub (the build pulls `node:24-alpine` and `busybox`, clones the Orca repository and
+  Hub and GitHub (the relay build pulls `node:24-alpine` and `busybox`, clones the Orca repository and
   runs `pnpm install`). A domain on ports 80/443 in mainland China also needs an ICP filing.
 - On the Mac: the Orca desktop app. The launcher script is macOS only.
 
@@ -141,8 +142,11 @@ All commands run on the VPS, from this repo's directory.
 3. **Build and start.**
 
    ```sh
-   docker compose up -d --build
+   scripts/build.sh
    ```
+
+   This builds at the pin in `docker-compose.yml` and does not move it (see
+   "Upgrading" to bump it). It is safe to re-run: the volumes are preserved.
 
    The first build takes roughly 10 to 15 minutes. The relay image clones the Orca monorepo
    shallowly and runs `pnpm install`. On a shared host, prefix with `nice -n 15`.
@@ -226,6 +230,21 @@ needs a fresh sign-in.
 Each person uses their own desktop and account. A person with several desktops signs in on each
 with the same account.
 
+## Headless server sign-in (`orca auth login`)
+
+Headless hosts running `orca serve` can also sign in against this auth service (with
+`ORCA_CLOUD_API_URL=https://auth.example.com` and `ORCA_RELAY_URL=https://relay.example.com`):
+
+1. On the headless host, run `orca auth login` (and then `orca pair --mobile --relay`).
+2. `orcad` probes `/v1/desktop/auth/clients/orca-server`, creates a pending request at
+   `POST /v1/server-sign-in/requests`, and prints a verification URL and 8-character user code.
+3. Open the verification URL in any browser, sign in with email and password, and choose
+   **Approve** (or **Decline** to reject without entering a password). The page names the host
+   asking, and when `orca auth login --switch` moves a host that is signed in as someone else it
+   says which account it is moving from.
+4. `orcad` polls `/v1/server-sign-in/requests/poll`, exchanges the single-use authorization code
+   with PKCE at `/v1/desktop/auth/session`, and fetches relay tokens from `/v1/desktop/auth/relay-token`.
+
 ## Configuration
 
 ### `.env` (written by `scripts/init-env.sh`, git-ignored)
@@ -247,6 +266,7 @@ with the same account.
 | `AUTH_ISSUER` | Public auth origin. Must match the relay's `ORCA_RELAY_AUTH_ISSUER` exactly. |
 | `AUTH_DATA_DIR` | Directory for `auth.sqlite`. `/data` in the container, on the `auth_data` volume. |
 | `AUTH_CLIENT_ID` | OAuth client id the desktop sends. Default `orca-desktop`. |
+| `AUTH_SERVER_CLIENT_ID` | Optional headless server client id(s) (comma-separated). `orca-server` is always accepted. |
 | `AUTH_TRUST_PROXY` | `1` behind nginx: the client address is the last `X-Forwarded-For` entry. |
 
 Passwords are stored as scrypt hashes. Refresh tokens are stored only as SHA-256 hashes.
@@ -282,15 +302,28 @@ Useful log lines:
 ### Upgrading
 
 The relay build context pins a release tag of `stablyai/orca` plus its commit checksum: the tag
-of the desktop version this was validated against (`v1.4.259`). The relay shares its wire contract with the
-desktop and mobile apps, so move the pin together with Orca upgrades, not ahead of them:
+of the desktop version this was validated against (`v1.4.293`). The relay shares its wire contract with the
+desktop and mobile apps, so move the pin together with Orca upgrades, not ahead of them.
 
-1. Find the commit a release tag points to:
-   `git ls-remote https://github.com/stablyai/orca.git 'refs/tags/v<version>^{}'`.
-2. In the `relay` build context of `docker-compose.yml`, set `tag=` to the new tag and
-   `checksum=` to that commit. BuildKit refuses to build if the tag stops pointing at it.
-3. `docker compose up -d --build relay`, then check the relay log for `"ready":true`.
-4. Sign in on a desktop and pair a phone before rolling it out to the team.
+The pin is the source of truth, and the build itself never floats to latest:
+a floating build would not be idempotent, the same commit could build a
+different relay image on different days. Instead, the pin is moved
+deterministically, and only by one of these:
+
+- `scripts/build.sh` — builds and starts at the current pin, without moving it. Use this for a normal deploy.
+- `scripts/update-relay-pin.sh` — updates the pin only, no build.
+  `scripts/update-relay-pin.sh --check` exits 0 when already latest, 1 when
+  an update is available. `scripts/update-relay-pin.sh --version vX.Y.Z`
+  pins a specific release instead (for a rollback, or to hold back).
+  Re-running it is a no-op when already at the target version.
+- Weekly CI (`.github/workflows/bump-relay-pin.yml`, Mondays 03:00 UTC, plus
+  manual run) — runs the updater and opens a PR when the pin changed. The
+  Docker images CI on that PR verifies the new pin builds before merging.
+
+After a pin change:
+
+1. `scripts/build.sh` (or `docker compose up -d --build relay`), then check the relay log for `"ready":true`.
+2. Sign in on a desktop and pair a phone before rolling it out to the team.
 
 ## Troubleshooting
 
@@ -319,11 +352,22 @@ desktop and mobile apps, so move the pin together with Orca upgrades, not ahead 
 
 ```sh
 cd auth
-npm test        # Node 24, no dependencies
+bun test        # Bun 1.5.0, no dependencies
 ```
 
 The tests cover the PKCE exchange, relay token claims, per-user isolation, refresh rotation and
 replay handling, throttling, and revocation.
+
+CI (`.github/workflows/docker.yml`) runs on every push to `main` and every pull
+request: auth tests, `docker compose config`, and a build of both the `auth`
+and `relay` images. After a successful push to `main`, it publishes
+`ghcr.io/alfabaria/orca-relay-auth:latest` and
+`ghcr.io/alfabaria/orca-relay:latest`. Pull requests only build and test; they
+do not publish. GHCR packages start private. After the first push creates both
+packages, open each under the repository's **Packages**, choose **Package settings**
+> **Change visibility** > **Public**, enter the package name, and confirm. Public
+visibility cannot be reversed. Until both packages are public, a VPS needs GHCR
+authentication to pull them.
 
 ## Repository layout
 
@@ -335,5 +379,9 @@ replay handling, throttling, and revocation.
 | `scripts/init-env.sh` | Create `.env` with fresh secrets. |
 | `scripts/install-nginx.sh` | Install the nginx vhosts and reload nginx. |
 | `scripts/user.sh` | Manage users in the running auth container. |
+| `scripts/update-relay-pin.sh` | Bump the relay pin to the latest Orca release (idempotent; `--check`, `--version`). |
+| `scripts/build.sh` | `docker compose up -d --build` at the current pin (safe to re-run). |
 | `scripts/orca-with-relay.sh` | macOS launcher that points Orca at your auth and relay. |
+| `.github/workflows/docker.yml` | CI: auth tests + build both images on PR/push; publish both to GHCR on main. |
+| `.github/workflows/bump-relay-pin.yml` | Weekly CI: bump the relay pin and open a PR when it changed. |
 | `.env.example` | Variable template with blank secrets. |

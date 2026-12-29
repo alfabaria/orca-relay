@@ -28,6 +28,7 @@ const { server, kid, purge } = createApp({
   privateKey: createPrivateKey(env('AUTH_SIGNING_KEY').replace(/\\n/g, '\n')),
   issuer,
   clientId: env('AUTH_CLIENT_ID', 'orca-desktop'),
+  serverClientId: env('AUTH_SERVER_CLIENT_ID', 'orca-server'),
   orgName: env('AUTH_ORG_NAME', 'Orca Relay'),
   trustProxy: env('AUTH_TRUST_PROXY', '0') === '1',
   // Event name and fields only. Passwords and tokens never reach a log line.
@@ -38,7 +39,7 @@ const port = Number(env('PORT', '8080'))
 server.listen(port, '::', () => {
   console.log(`[orca-auth] listening on ${port}, issuer ${issuer}, kid ${kid}, users ${store.users().length}`)
   if (store.users().length === 0) {
-    console.warn('[orca-auth] no users yet: run `node admin.mjs user add <email>` inside this container')
+    console.warn('[orca-auth] no users yet: run `scripts/user.sh add <email>` (or `/app/auth-admin user add <email>` inside this container)')
   }
 })
 

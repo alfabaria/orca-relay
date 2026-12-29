@@ -3,11 +3,15 @@
 #
 # The relay builds unmodified from the official stablyai/orca repository (MIT) with its own
 # Dockerfile. The pin is the release tag of the Orca desktop version this was validated
-# against (v1.4.259). The relay shares its wire contract with the desktop and mobile
+# against (v1.4.293). The relay shares its wire contract with the desktop and mobile
 # apps, so move the pin together with Orca upgrades. See README "Upgrading".
+# The pin is updated by scripts/update-relay-pin.sh (build.sh does not move it);
+# the build itself never floats to latest, so a given commit always builds the
+# same relay image.
 
 services:
   auth:
+    image: ghcr.io/alfabaria/orca-relay-auth:latest
     build:
       context: ./auth
     restart: unless-stopped
@@ -18,6 +22,9 @@ services:
       AUTH_SIGNING_KEY: ${AUTH_SIGNING_KEY:?run scripts/init-env.sh}
       AUTH_ISSUER: https://${AUTH_DOMAIN:?run scripts/init-env.sh}
       AUTH_ORG_NAME: ${AUTH_ORG_NAME:-Orca Relay}
+      # Optional OAuth client ids; unset keeps the built-in defaults.
+      AUTH_CLIENT_ID: ${AUTH_CLIENT_ID:-orca-desktop}
+      AUTH_SERVER_CLIENT_ID: ${AUTH_SERVER_CLIENT_ID:-orca-server}
       # Behind nginx: trust the client address nginx appends to X-Forwarded-For.
       AUTH_TRUST_PROXY: "1"
     volumes:
@@ -39,10 +46,11 @@ services:
     restart: "no"
 
   relay:
+    image: ghcr.io/alfabaria/orca-relay:latest
     build:
       # tag + checksum: BuildKit fetches the release tag and refuses to build if it no longer
       # points at this exact commit.
-      context: "https://github.com/stablyai/orca.git?tag=v1.4.259&checksum=980c0024741812bd7ae934c0c22144d9926a784e&subdir=cloud"
+      context: "https://github.com/stablyai/orca.git?tag=v1.4.322&checksum=c5ec58c36a9a914e56abd73b93273a5717efbe80&subdir=cloud"
       dockerfile: apps/relay/Dockerfile
     restart: unless-stopped
     depends_on:
