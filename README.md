@@ -361,8 +361,8 @@ replay handling, throttling, and revocation.
 CI (`.github/workflows/docker.yml`) runs on every push to `main` and every pull
 request: auth tests, `docker compose config`, and a build of both the `auth`
 and `relay` images. After a successful push to `main`, it publishes
-`ghcr.io/rezhajulio/orca-relay-auth:latest` and
-`ghcr.io/rezhajulio/orca-relay:latest`. Pull requests only build and test; they
+`ghcr.io/alfabaria/orca-relay-auth:latest` and
+`ghcr.io/alfabaria/orca-relay:latest`. Pull requests only build and test; they
 do not publish. GHCR packages start private. After the first push creates both
 packages, open each under the repository's **Packages**, choose **Package settings**
 > **Change visibility** > **Public**, enter the package name, and confirm. Public
